@@ -3,6 +3,7 @@ from scapy.interfaces import show_interfaces, get_if_list, ifaces
 from scapy.error import Scapy_Exception
 from pathlib import Path
 from datetime import datetime
+import subprocess # for check
 
 def load_capture():
     cap_choice = None
@@ -61,13 +62,16 @@ def live_capture():
         capture = sniff(iface=interfaces[if_choice - 1], timeout=duration)
 
     try:
-        current_time = (datetime.now()).strftime("%Y%m%d%H%M%S")
+        output_dir = Path("captures/")
 
+        current_time = (datetime.now()).strftime("%Y%m%d%H%M%S")
         output_file = "capture-" + current_time + ".pcapng" 
 
-        wrpcap(output_file, capture)
+        file_path = output_dir / output_file
 
-        print("Capture written to", output_file)
+        wrpcap(str(file_path), capture)
+
+        print("Capture written to", str(file_path))
     except Exception as e:
         print("Error writing capture to output.pcapng:", e)
 
