@@ -1,0 +1,4 @@
+#
+attacks/
+*.pcapng
+capture-
