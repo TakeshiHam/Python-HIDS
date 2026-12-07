@@ -1,4 +1,4 @@
-from scapy.all import  sniff, rdpcap, conf, wrpcap, IP, IPv6, PacketList, get_if_addr, get_if_addr6, TCP, UDP, ICMP, ARP
+from scapy.all import  sniff, rdpcap, conf, wrpcap, IP, IPv6, PacketList, get_if_addr, get_if_addr6, get_if_hwaddr, TCP, ETHER, UDP, ICMP, ARP
 from scapy.interfaces import show_interfaces, get_if_list, ifaces
 from scapy.error import Scapy_Exception
 from pathlib import Path
@@ -109,17 +109,17 @@ def file_capture():
     return capture
 
 def generate_report(capture):
-    host_ips = get_host_ips();
+    host_addrs = get_host_addrs();
 
     print("Host ips:")
 
-    for ip in host_ips:
+    for ip in host_addrs:
         print(ip)
 
-    incoming_packets = get_incoming_packets(capture, host_ips)
+    incoming_packets = get_incoming_packets(capture, host_addrs)
     incoming_ip_sources = get_all_sources(incoming_packets)
 
-    outgoing_packets = get_outgoing_packets(capture, host_ips)
+    outgoing_packets = get_outgoing_packets(capture, host_addrs)
     outgoing_ip_destinations = get_all_sources(outgoing_packets)
 
     print("\nAll incoming packet sources:")
@@ -165,17 +165,21 @@ def generate_report(capture):
     print("Traffic Analysis:")
     print(traffic_status)
 
-def get_host_ips():
-    ip_addresses = []
+def get_host_addrs():
+    if_addresses = []
     for iface in conf.ifaces.values():
         addr = get_if_addr(iface.name)
         addr6 = get_if_addr6(iface.name)
-        if addr not in ip_addresses:
-            ip_addresses.append(addr)
-        if addr6 not in ip_addresses and addr6 is not None:
-            ip_addresses.append(addr6)
+        hwaddr = get_if_hwaddr(iface.name)
 
-    return ip_addresses
+        if addr not in if_addresses:
+            if_addresses.append(addr)
+        if addr6 not in if_addresses and addr6 is not None:
+            if_addresses.append(addr6)
+        if hwaddr not in if_addresses:
+            if_addresses.append(hwaddr)
+
+    return if_addresses
 
 def get_incoming_packets(capture, host_addresses):
     for packet in capture:
@@ -188,13 +192,26 @@ def get_incoming_packets(capture, host_addresses):
 
 def get_outgoing_packets(capture, host_addresses):
     for packet in capture:
-        if IP  in packet:
+        if IP in packet:
             if packet[IP].src in host_addresses:
                 yield packet
 
         if IPv6 in packet:
             if packet[IPv6].src in host_addresses:
                 yield packet
+
+def packet_is_outgoing(packet, host_addresses):
+    if IP in packet:
+        if packet[IP].src in host_addresses:
+            return True
+    
+    if IPv6 in packet:
+        if packet[IPv6].src in host_addresses:
+            return True
+
+    if ETHER in packet:
+        if packet[ETHER].hwscr in host_addresses:
+            return True
 
 def get_all_sources(packet_list):
     all_sources = []
@@ -229,7 +246,12 @@ def get_all_destinations(packet_list):
     return all_destinations
        
 def detect_recon(capture):
-    print()
+    solicited_addrs = []
+    unsolicited_addrs = []
+    
+    for packet in capture:
+        "hi"
+        
 
 def detect_access(incoming_packets):
     possible_ssh_queries = PacketList()
