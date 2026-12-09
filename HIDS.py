@@ -4,7 +4,7 @@ from scapy.interfaces import show_interfaces, get_if_list, ifaces
 from scapy.error import Scapy_Exception
 from pathlib import Path
 from datetime import datetime
-import subprocess # for check
+import matplotlib.pyplot as plt
 
 def get_host_addrs():
     if_addresses = []
@@ -26,6 +26,9 @@ HOST_ADDRESSES = get_host_addrs()
 
 FLAGGED_PACKETS = PacketList()
 
+TIME = (datetime.now()).strftime("%Y%m%d%H%M%S")
+
+# Loads capture to be analyzed
 def load_capture():
     cap_choice = None
 
@@ -46,6 +49,7 @@ def load_capture():
     elif cap_choice == 2:
         return file_capture()
 
+# Sniffs packets live from the host running the program, user can specify interfaces and duration for sniff
 def live_capture():
     if_choice = -1
     interfaces = [iface.name for iface in conf.ifaces.values()]
@@ -76,7 +80,7 @@ def live_capture():
         print("Error capturing duration, defaulted to 60 seconds.")
     
     if if_choice == len(interfaces):  
-        print("Capturing all interfaces...")
+        print("\nCapturing all interfaces...")
         capture = sniff(timeout=duration)
     else:
         print("\nCapturing interface", interfaces[if_choice - 1]+'...')
@@ -84,10 +88,7 @@ def live_capture():
 
     try:
         output_dir = Path("captures/")
-
-        current_time = (datetime.now()).strftime("%Y%m%d%H%M%S")
-        output_file = "capture-" + current_time + ".pcapng" 
-
+        output_file = "capture-" + TIME + ".pcapng" 
         file_path = output_dir / output_file
 
         wrpcap(str(file_path), capture)
@@ -98,6 +99,7 @@ def live_capture():
 
     return capture
 
+# Captures packets from a pre-existing file such as a .pcapng file.
 def file_capture():
     capture = None
     file_not_found = True
@@ -161,25 +163,33 @@ def file_capture():
 
     return capture
 
+# Generates a report from a packet capture, a txt report and two graphical reports are saved to the report directory
 def generate_report(capture):
 
     incoming_packets = get_incoming_packets(capture)
-    #incoming_ip_sources = get_all_sources(incoming_packets)
 
     outgoing_packets = get_outgoing_packets(capture)
-    #outgoing_ip_destinations = get_all_sources(outgoing_packets)
 
     detect_recon(capture)
 
-    detect_access(capture)
+    detect_access(capture, incoming_packets)
 
-    detect_dos(capture)
+    capture_timespan = 1
 
-    graph_traffic(capture)
+    if len(capture) == 1:
+        capture_timespan = 1
+    else:
+        capture_timespan = float(capture[len(capture) - 1].time - capture[0].time)
+
+    if capture_timespan == 0:
+        capture_timespan = 1
+
+    detect_dos(incoming_packets, capture_timespan)
+
+    graph_traffic(incoming_packets, outgoing_packets, capture_timespan)
 
     output_dir = Path("reports/")
-    current_time = (datetime.now()).strftime("%Y%m%d%H%M%S")
-    output_file = "report-" + current_time + ".txt" 
+    output_file = "report-" + TIME + ".txt" 
     file_path = output_dir / output_file
 
     with open(file_path, "w") as f:
@@ -191,75 +201,66 @@ def generate_report(capture):
             f.write("FLAG REASON: " + entry[1] + "\n")
             f.write(barrier)
 
-    print("report made in", output_file)
+    print("\nReport saved to", output_file + '.')
 
+# Gets a list of all incoming packets from a capture 
 def get_incoming_packets(capture):
+    incoming_packets = PacketList()
+
     for packet in capture:
         if packet_is_incoming(packet):
-            yield packet
+            incoming_packets.append(packet)
 
+    return incoming_packets
+
+# Returns true if a given packet is incoming
 def packet_is_incoming(packet):
     if IP in packet:
         if packet[IP].dst in HOST_ADDRESSES:
             return True
 
+# Gets a list of all outgoing packets
 def get_outgoing_packets(capture):
+    outgoing_packets = PacketList()
+
     for packet in capture:
         if packet_is_outgoing(packet):
-            yield packet
+            outgoing_packets.append(packet)
+    
+    return outgoing_packets
 
+# Returns true if a given packet is outgoing
 def packet_is_outgoing(packet):
     if IP in packet:
         if packet[IP].src in HOST_ADDRESSES:
             return True
 
-def get_all_sources(packet_list):
-    all_sources = []
-
-    for packet in packet_list:
-        if IP in packet:
-            source = packet[IP].src 
-            if source not in all_sources:
-                all_sources.append(source)         
-
-    return all_sources
-
-def get_all_destinations(packet_list):
-    all_destinations = []
-
-    for packet in packet_list:
-        if IP in packet:
-            destinations = packet[IP].src
-            if destinations not in all_destinations:
-                all_destinations.append(destinations)           
-
-    return all_destinations
-
+# Flags a packet to be logged in final report
 def flag_packet(packet, reason):
     FLAGGED_PACKETS.append((packet, reason))
-  
+
+# detects reconnaissance attacks in a given capture
 def detect_recon(capture):
     solicited_addrs = []
 
     source_to_probes = defaultdict(list)
 
-    WELL_KNOWN_PORTS = set(range(0, 1024))  
+    WELL_KNOWN_PORTS = [1, 2, 3, 4, 5, 6, 7, 25, 49, 69, 110, 111, 135, 137-139, 143, 389, 445, 514, 1433, 1521, 3306, 3389, 5432, 5900]
 
-    print(HOST_ADDRESSES)    
     for packet in capture:
 
         # Irregulat ICMP ping detection
         if IP in packet:
-            if packet[IP].src in HOST_ADDRESSES:
+            if packet_is_outgoing(packet):
                 solicited_addrs.append(packet[IP].dst)
             elif packet[IP].src not in solicited_addrs and packet[IP].dst in HOST_ADDRESSES and ICMP in packet:
-                flag_packet(packet, "Possible reconnaissance attack: irregular ICMP ping")
+                flag_packet(packet, "Possible reconnaissance attack: unsolicited ICMP ping")
 
         # Port scan detection
         if TCP in packet:
             tcp_layer = packet.getlayer(TCP)
             if packet[IP].src not in HOST_ADDRESSES and tcp_layer.flags & 0x02 == 0x02 and packet[TCP].dport in WELL_KNOWN_PORTS:
-                source_to_probes[packet[IP].src].append((packet.time, packet[TCP].dport, packet))
+                source_to_probes[packet[IP].src].append((float(packet.time), packet[TCP].dport, packet))
 
     # Validate port scan based on frenquency, in order to not incorrectly flag regular traffic
     for source_ip, probes in source_to_probes.items():
@@ -272,45 +273,155 @@ def detect_recon(capture):
 
         timespan = 1
         if len(probes) == 1:
-            timespan = capture[0].time / capture[len(capture) - 1].time
+            if len(capture) == 1:
+                capture_timespan = capture[0].time
+            else:
+                timespan = capture[len(capture) - 1].time - capture[0].time
         else:
             timespan = max(times) - min(times) # seconds
 
         unique_probes_per_minute = len(unique_ports) / timespan * 60
 
-        if unique_probes_per_minute > 1 and len(probes) > 5:
+        if unique_probes_per_minute > 10 and len(unique_ports) > 20:
             for probe in probes:
                 flag_packet(probe[2], "Possible reconnaissance attack: potential port scan")
-        
-def detect_access(incoming_packets):
+
+# detects access attacks in a given capture
+def detect_access(capture, incoming_packets):
+    whitelist = []
+
     possible_ssh_queries = PacketList()
     possible_telnet_queries = PacketList()
+
+    for packet in capture:
+        if IP in packet:
+            if packet_is_outgoing(packet):
+                whitelist.append(packet[IP].dst)
     
     for packet in incoming_packets:
         if TCP not in packet:
             continue
 
-        if packet[TCP].dport == 22:
-            flag_packet(packet, "detect_access: possible ssh attempt")
+        if packet[TCP].dport == 22 and packet[IP].src not in whitelist:
+            flag_packet(packet, "Possible access attack: possible ssh attempt")
             possible_ssh_queries.append(packet)
 
-        if packet[TCP].dport == 23:
-            flag_packet(packet, "detect_access: possible Telnet attempt")
+        if packet[TCP].dport == 23 and packet[IP].src not in whitelist:
+            flag_packet(packet, "Possible access attack: possible Telnet attempt")
             possible_telnet_queries.append(packet)
-    
-def detect_dos(incoming_packets):
-    UDP_packets = []
-    #for packet in incoming_packets:
-    #    if UDP
 
-def graph_traffic(capture):
-    print()
+# detects DoS attacks in a given capture
+def detect_dos(incoming_packets, capture_timespan):
+    ptime_offset = incoming_packets[0].time
+    ICMP_packets = incoming_packets.filter(lambda packet: packet.haslayer(ICMP))
+    UDP_packets = incoming_packets.filter(lambda packet: packet.haslayer(UDP) and not packet.haslayer(TCP))
+    TCP_packets = incoming_packets.filter(lambda packet: packet.haslayer(TCP))
+
+    ICMP_rate = len(ICMP_packets) / capture_timespan
+    UDP_rate = len(UDP_packets) / capture_timespan
+    TCP_rate = len(TCP_packets) / capture_timespan
+    incoming_packet_rate = float(len(incoming_packets) / capture_timespan)
+    
+    for i in range(round(capture_timespan)):
+        incoming_packets_in_window = incoming_packets.filter(lambda packet: float(packet.time) >= i + ptime_offset and float(packet.time) <= i + 1 + ptime_offset)
+        ICMP_packets_in_window = incoming_packets_in_window.filter(lambda packet: packet.haslayer(ICMP))
+        UDP_packets_in_window = incoming_packets_in_window.filter(lambda packet: packet.haslayer(UDP) and not packet.haslayer(TCP))
+        TCP_packets_in_window = incoming_packets_in_window.filter(lambda packet: packet.haslayer(TCP))
+
+        exact_local_time_span = 1
+
+        if len(incoming_packets_in_window) > 1:
+            local_packet_times = [packet.time for packet in incoming_packets_in_window]
+            if max(local_packet_times) != min(local_packet_times):
+                exact_local_time_span = float(max(local_packet_times) - min(local_packet_times))
+
+        local_ICMP_rate = len(ICMP_packets_in_window) / exact_local_time_span
+        local_TCP_rate = len(TCP_packets_in_window) / exact_local_time_span
+        local_UDP_rate = len(UDP_packets_in_window) / exact_local_time_span
+        local_incoming_packet_rate = len(incoming_packets_in_window) / exact_local_time_span
+
+        if local_incoming_packet_rate == 0:
+            local_incoming_packet_rate = incoming_packet_rate
+
+        if local_ICMP_rate / local_incoming_packet_rate > 10 * ICMP_rate / incoming_packet_rate:
+            for packet in ICMP_packets_in_window:
+                flag_packet(packet, "Possible Denial of Service attack: packet is part of abnormally high ICMP traffic")
+
+        if local_TCP_rate / local_incoming_packet_rate > 10 * TCP_rate / incoming_packet_rate:
+                for packet in TCP_packets_in_window:
+                    flag_packet(packet, "Possible Denial of Service attack: packet is part of abnormally high TCP traffic")
+
+        if local_UDP_rate / local_incoming_packet_rate > 10 * UDP_rate / incoming_packet_rate:
+                for packet in UDP_packets_in_window:
+                    flag_packet(packet, "Possible Denial of Service attack: packet is part of abnormally high UDP traffic")
+
+# Graphs incoming and outgoing traffic using matplotlib
+def graph_traffic(incoming_packets, outgoing_packets, capture_timespan):
+    print("\nGraphing traffic...")
+    ptime_offset = incoming_packets[0].time
+
+    x = []
+
+    incoming_y_ICMP = []
+    incoming_y_TCP = []
+    incoming_y_UDP = []
+
+    outgoing_y_ICMP = []
+    outgoing_y_TCP = []
+    outgoing_y_UDP = []
+    
+    for i in range(round(capture_timespan)):
+        incoming_packets_in_window = incoming_packets.filter(lambda packet: float(packet.time) >= i + ptime_offset and float(packet.time) <= i + 1 + ptime_offset)
+        incoming_ICMP_packets_in_window = incoming_packets_in_window.filter(lambda packet: packet.haslayer(ICMP))
+        incoming_TCP_packets_in_window = incoming_packets_in_window.filter(lambda packet: packet.haslayer(TCP))
+        incoming_UDP_packets_in_window = incoming_packets_in_window.filter(lambda packet: packet.haslayer(UDP) and not packet.haslayer(TCP))
+
+        outgoing_packets_in_window = outgoing_packets.filter(lambda packet: float(packet.time) >= i + ptime_offset and float(packet.time) <= i + 1 + ptime_offset)
+        outgoing_ICMP_packets_in_window = outgoing_packets_in_window.filter(lambda packet: packet.haslayer(ICMP))
+        outgoing_TCP_packets_in_window = outgoing_packets_in_window.filter(lambda packet: packet.haslayer(TCP))
+        outgoing_UDP_packets_in_window = outgoing_packets_in_window.filter(lambda packet: packet.haslayer(UDP) and not packet.haslayer(TCP))
+        
+        x.append(i)
+
+        incoming_y_ICMP.append(len(incoming_ICMP_packets_in_window))
+        incoming_y_TCP.append(len(incoming_TCP_packets_in_window))
+        incoming_y_UDP.append(len(incoming_UDP_packets_in_window))
+
+        outgoing_y_ICMP.append(len(outgoing_ICMP_packets_in_window))
+        outgoing_y_TCP.append(len(outgoing_TCP_packets_in_window))
+        outgoing_y_UDP.append(len(outgoing_UDP_packets_in_window)) 
+
+    incoming_filename = "reports/outgoing-traffic" + TIME + ".png"
+    outgoing_filename = "reports/incoming-traffic" + TIME + ".png"
+
+    fig1, ax1 = plt.subplots()
+    ax1.plot(x, incoming_y_ICMP, label="Incoming ICMP")
+    ax1.plot(x, incoming_y_TCP, label="Incoming TCP")
+    ax1.plot(x, incoming_y_UDP, label="Incoming UDP")
+    ax1.legend()
+    ax1.set_title("Incoming traffic")
+    ax1.set_xlabel("Seconds")
+    ax1.set_ylabel("Number of packets")
+    fig1.savefig(incoming_filename)
+
+    fig2, ax2 = plt.subplots()
+    ax2.plot(x, outgoing_y_ICMP, label="Outgoing ICMP")
+    ax2.plot(x, outgoing_y_TCP, label="Outgoing TCP")
+    ax2.plot(x, outgoing_y_UDP, label="Outgoing UDP")
+    ax2.legend()
+    ax1.set_title("Outgoing traffic")
+    ax2.set_xlabel("Seconds")
+    ax2.set_ylabel("Number of packets")
+    fig2.savefig(outgoing_filename)
+
+    print("Traffic graphs saved to", incoming_filename, "and", outgoing_filename + '.')
 
 capture = None
 
 while capture is None:
     capture = load_capture()
 
-print("Capture successfully loaded.")
-
-generate_report(capture)
+if len(capture) == 0:
+    print("Provided capture was empty.")
+else:
+    generate_report(capture)

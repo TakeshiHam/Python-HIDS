@@ -2,3 +2,4 @@
 attacks/ 
 *.pcapng
 reports-
+*.png
