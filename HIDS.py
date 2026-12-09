@@ -1,4 +1,5 @@
-from scapy.all import  sniff, rdpcap, conf, wrpcap, IP, IPv6, PacketList, get_if_addr, get_if_addr6, get_if_hwaddr, TCP, Ether, UDP, ICMP, ARP
+from scapy.all import *#sniff, rdpcap, conf, wrpcap, IP, Packet, PacketList, get_if_addr, get_if_addr6, TCP, UDP, ICMP, ARP
+from scapy.layers.l2 import Ether
 from scapy.interfaces import show_interfaces, get_if_list, ifaces
 from scapy.error import Scapy_Exception
 from pathlib import Path
@@ -10,22 +11,20 @@ def get_host_addrs():
     for iface in conf.ifaces.values():
         addr = get_if_addr(iface.name)
         addr6 = get_if_addr6(iface.name)
-        hwaddr = get_if_hwaddr(iface.name)
+        #hwaddr = get_if_hwaddr(iface.name)
 
         if addr not in if_addresses:
             if_addresses.append(addr)
         if addr6 not in if_addresses and addr6 is not None:
             if_addresses.append(addr6)
-        if hwaddr not in if_addresses:
-            if_addresses.append(hwaddr)
+        #if hwaddr not in if_addresses:
+        #    if_addresses.append(hwaddr)
 
     return if_addresses
 
 HOST_ADDRESSES = get_host_addrs()
 
-print("Host addresses:")
-for address in HOST_ADDRESSES:
-        print(address)
+FLAGGED_PACKETS = PacketList()
 
 def load_capture():
     cap_choice = None
@@ -107,7 +106,7 @@ def file_capture():
     
     while file_not_found:
         try:
-            input_file = input("Please enter the capture file you would like to read from: ")
+            input_file = "captures/" + input("Please enter the capture file you would like to read from: captures/")
 
             if not Path(input_file).is_file():
                 raise FileExistsError 
@@ -117,7 +116,39 @@ def file_capture():
             except:
                 print("Error reading capture.\n")
             finally:
-                file_not_found = False
+                file_not_found = False  
+
+            valid_bool_input_recieved = False
+            same_host = True
+
+            while not valid_bool_input_recieved:
+                try:
+                    user_input = input("Does the host from the capture file " + input_file + ' have the same host addresses as this host? (Enter "yes" or "no"): ')
+
+                    assert user_input == "yes" or user_input == "no"
+
+                    if user_input == "yes":
+                        same_host = True
+                        valid_bool_input_recieved = True
+
+                    if user_input == "no":
+                        same_host = False
+                        valid_bool_input_recieved = True
+                except Exception as e:
+                    print(e.args[0], 'Please input "yes" or "no"')
+
+            if not same_host:
+                HOST_ADDRESSES = []
+                print("Please enter the host addresses, and enter -1 when you are done:")
+                user_input = ''
+                
+                while str(user_input) != '-1':
+                    user_input = input("Enter an address (or -1 to stop): ")
+
+                    if str(user_input) !=  '-1':
+                        print('hi')
+                        HOST_ADDRESSES.append(user_input)
+                        print(HOST_ADDRESSES)
         except Scapy_Exception as e:
             print(e.args[0])
 
@@ -125,61 +156,42 @@ def file_capture():
                 file_not_found = False
         except FileExistsError:
             print("File does not exist.")
-        except:
-            print("Invalid file.")  
+        except Exception as e:
+            print(e.args[0])  
 
     return capture
 
 def generate_report(capture):
 
     incoming_packets = get_incoming_packets(capture)
-    incoming_ip_sources = get_all_sources(incoming_packets)
+    #incoming_ip_sources = get_all_sources(incoming_packets)
 
     outgoing_packets = get_outgoing_packets(capture)
-    outgoing_ip_destinations = get_all_sources(outgoing_packets)
+    #outgoing_ip_destinations = get_all_sources(outgoing_packets)
 
-    print("\nAll incoming packet sources:")
-    for ip in incoming_ip_sources:
-        print(ip)
+    detect_recon(capture)
 
-    print("\nAll outgoing packet destinations:")
-    for ip in outgoing_ip_destinations:
-        print(ip)
+    detect_access(capture)
 
-    print()
+    detect_dos(capture)
 
-    capture_sessions = capture.sessions()
-    for thing in capture_sessions:
-        print(thing)
+    graph_traffic(capture)
 
-    recon_status = detect_recon(capture)
+    output_dir = Path("reports/")
+    current_time = (datetime.now()).strftime("%Y%m%d%H%M%S")
+    output_file = "report-" + current_time + ".txt" 
+    file_path = output_dir / output_file
 
-    access_status = detect_access(capture)
+    with open(file_path, "w") as f:
+        barrier = '-' * 128 + '\n'
+        f.write(barrier)
 
-    dos_status = detect_dos(capture)
+        for entry in FLAGGED_PACKETS:
+            f.write("PACKET SUMMARY: " + entry[0].summary() + "\n")
+            f.write("FLAG REASON: " + entry[1] + "\n")
+            f.write(barrier)
 
-    malware_status = detect_malware(capture)
-
-    traffic_status = detect_spikes(capture)
-    
-    print("--------------------------------------------------------")
-    print("    INSTRUSION DETECTION AND TRAFFIC ANALYSIS REPORT    ")
-    print("--------------------------------------------------------")
-
-    print("Reconnaissance Attack Status:")
-    print(recon_status)
-
-    print("Access Attack Status:")
-    print(access_status)
-    
-    print("Denial of Service (DoS) Attack Status:")
-    print(dos_status)
-
-    print("Malware Status:")
-    print(malware_status)
-
-    print("Traffic Analysis:")
-    print(traffic_status)
+    print("report made in", output_file)
 
 def get_incoming_packets(capture):
     for packet in capture:
@@ -187,14 +199,8 @@ def get_incoming_packets(capture):
             yield packet
 
 def packet_is_incoming(packet):
-    if IP  in packet:
+    if IP in packet:
         if packet[IP].dst in HOST_ADDRESSES:
-            return True
-    if IPv6 in packet:
-        if packet[IPv6].dst in HOST_ADDRESSES:
-            return True
-    if Ether in packet:
-        if packet[Ether].dst in HOST_ADDRESSES:
             return True
 
 def get_outgoing_packets(capture):
@@ -206,26 +212,15 @@ def packet_is_outgoing(packet):
     if IP in packet:
         if packet[IP].src in HOST_ADDRESSES:
             return True
-    if IPv6 in packet:
-        if packet[IPv6].src in HOST_ADDRESSES:
-            return True
-    if packet.haslayer(Ether):
-        if packet[Ether].scr in HOST_ADDRESSES:
-            return True
 
 def get_all_sources(packet_list):
     all_sources = []
 
     for packet in packet_list:
         if IP in packet:
-            source = packet[IP].src
+            source = packet[IP].src 
             if source not in all_sources:
-                all_sources.append(source)
-
-        if IPv6 in packet:
-            source = packet[IPv6].src
-            if source not in all_sources:
-                all_sources.append(source)            
+                all_sources.append(source)         
 
     return all_sources
 
@@ -236,21 +231,56 @@ def get_all_destinations(packet_list):
         if IP in packet:
             destinations = packet[IP].src
             if destinations not in all_destinations:
-                all_destinations.append(destinations)
-
-        if IPv6 in packet:
-            destinations = packet[IPv6].src
-            if destinations not in all_destinations:
-                all_destinations.append(destinations)            
+                all_destinations.append(destinations)           
 
     return all_destinations
+
+def flag_packet(packet, reason):
+    FLAGGED_PACKETS.append((packet, reason))
   
 def detect_recon(capture):
     solicited_addrs = []
-    unsolicited_addrs = []
-    
+
+    source_to_probes = defaultdict(list)
+
+    WELL_KNOWN_PORTS = set(range(0, 1024))  
+
+    print(HOST_ADDRESSES)    
     for packet in capture:
-        "hi"
+
+        # Irregulat ICMP ping detection
+        if IP in packet:
+            if packet[IP].src in HOST_ADDRESSES:
+                solicited_addrs.append(packet[IP].dst)
+            elif packet[IP].src not in solicited_addrs and packet[IP].dst in HOST_ADDRESSES and ICMP in packet:
+                flag_packet(packet, "Possible reconnaissance attack: irregular ICMP ping")
+
+        # Port scan detection
+        if TCP in packet:
+            tcp_layer = packet.getlayer(TCP)
+            if packet[IP].src not in HOST_ADDRESSES and tcp_layer.flags & 0x02 == 0x02 and packet[TCP].dport in WELL_KNOWN_PORTS:
+                source_to_probes[packet[IP].src].append((packet.time, packet[TCP].dport, packet))
+
+    # Validate port scan based on frenquency, in order to not incorrectly flag regular traffic
+    for source_ip, probes in source_to_probes.items():
+        unique_ports = set()
+        times = []
+
+        for probe in probes:
+            times.append(probe[0])
+            unique_ports.add(probe[1])
+
+        timespan = 1
+        if len(probes) == 1:
+            timespan = capture[0].time / capture[len(capture) - 1].time
+        else:
+            timespan = max(times) - min(times) # seconds
+
+        unique_probes_per_minute = len(unique_ports) / timespan * 60
+
+        if unique_probes_per_minute > 1 and len(probes) > 5:
+            for probe in probes:
+                flag_packet(probe[2], "Possible reconnaissance attack: potential port scan")
         
 def detect_access(incoming_packets):
     possible_ssh_queries = PacketList()
@@ -261,26 +291,19 @@ def detect_access(incoming_packets):
             continue
 
         if packet[TCP].dport == 22:
+            flag_packet(packet, "detect_access: possible ssh attempt")
             possible_ssh_queries.append(packet)
 
         if packet[TCP].dport == 23:
-            possible_telnet_queries.append(packet) 
-
-    print("Possible SSH queries:")
-    for packet in possible_ssh_queries:
-        print(packet.summary())
-
-    print("Possible TELNET queries:")
-    for packet in possible_telnet_queries:
-        print(packet.summary())
+            flag_packet(packet, "detect_access: possible Telnet attempt")
+            possible_telnet_queries.append(packet)
     
-def detect_dos(capture):
-    print()
+def detect_dos(incoming_packets):
+    UDP_packets = []
+    #for packet in incoming_packets:
+    #    if UDP
 
-def detect_malware(capture):
-    print()
-
-def detect_spikes(capture):
+def graph_traffic(capture):
     print()
 
 capture = None
